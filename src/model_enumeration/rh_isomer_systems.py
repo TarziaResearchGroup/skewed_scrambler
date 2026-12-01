@@ -11,11 +11,12 @@ from collections import defaultdict
 # A fix for something with threads.
 os.environ["OMP_NUM_THREADS"] = "6"
 
+from typing import TYPE_CHECKING
+
 import agx
 import cgexplore as cgx
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-import stk
 import stko
 from openmm import OpenMMException
 from rdkit import RDLogger
@@ -29,6 +30,9 @@ from model_enumeration.utilities import (
     isomer_energy,
     multi_cmap,
 )
+
+if TYPE_CHECKING:
+    import stk
 
 logging.basicConfig(
     level=logging.INFO,

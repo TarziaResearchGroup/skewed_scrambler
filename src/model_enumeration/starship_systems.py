@@ -764,6 +764,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
         figure_dir=figure_dir,
         filename="starship_2.png",
     )
+    return None
 
 
 if __name__ == "__main__":

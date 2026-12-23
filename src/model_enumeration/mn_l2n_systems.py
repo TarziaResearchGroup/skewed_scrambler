@@ -1,7 +1,6 @@
 """Script to generate and optimise CG models."""
 
 import argparse
-import itertools as it
 import logging
 import os
 import pathlib
@@ -15,17 +14,19 @@ import atomlite
 import cgexplore as cgx
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-import networkx as nx
-import numpy as np
 import polars as pl
 import stk
+import stko
 from openmm import OpenMMException
 from rdkit import RDLogger
 
+from model_enumeration.mgen_utilities import (
+    construct_cage,
+    custom_optimise_cage,
+)
 from model_enumeration.utilities import eb_str, isomer_energy, multi_cmap
 from model_enumeration.validation_utilities import (
     abead_d,
-    analyse_cage,
     binder_bead,
     cbead_d,
     get_validation_forcefield,
@@ -36,8 +37,18 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
 )
+logger = logging.getLogger(__name__)
 RDLogger.DisableLog("rdApp.*")
 warnings.filterwarnings("ignore")
+
+attempts = (
+    # (None, None, None), # noqa: ERA001
+    ("set", "kamada", 10),
+    ("set", "spring", 10),
+    # ("set", "spectral", 10), # noqa: ERA001
+    # ("regraphed", "spring", 10),  # noqa: ERA001
+    ("regraphed", "kamada", 10),
+)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -58,39 +69,24 @@ def make_opt_plot(
     """Visualise stage of the optimisation produces the low-E conformer."""
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    stages = (
-        "opt1",
-        "smd",
-        "shifted",
-        "nx00",
-        "nx10",
-        "nx20",
-        "nx30",
-        "nx01",
-        "nx11",
-        "nx21",
-        "nx31",
-        "nx02",
-        "nx12",
-        "nx22",
-        "nx32",
-    )
+    stages = ("opt1", "smd", "shifted")
     sources = {i: 0 for i in stages}
     # Produces low energy structures.
     lowe_sources = {i: 0 for i in stages}
     for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
         sources[entry.properties["source"]] += 1
         energy = entry.properties["energy_per_bb"]
-        if energy < 1:
+        if energy < 1.0:
             lowe_sources[entry.properties["source"]] += 1
 
     ax.bar(
         stages,
         [lowe_sources[i] for i in stages],
-        color="#086788",
+        color="tab:blue",
         edgecolor="none",
         lw=2,
         label=f"{eb_str()} < 1.0",
+        zorder=-2,
     )
     ax.bar(
         stages,
@@ -221,94 +217,6 @@ def make_plot(  # noqa: C901, PLR0915
         lh.set_alpha(1)
 
     ax.set_xlabel("target $bac$ angle [$^\\circ$]", fontsize=16)
-
-    fig.tight_layout()
-    fig.savefig(figure_dir / filename, dpi=360, bbox_inches="tight")
-    fig.savefig(
-        figure_dir / filename.replace(".png", ".pdf"),
-        dpi=360,
-        bbox_inches="tight",
-    )
-    plt.close()
-
-
-def make_main_plot(
-    figure_dir: pathlib.Path,
-    database_path: pathlib.Path,
-    filename: str,
-) -> None:
-    """Plot energies."""
-    energies = defaultdict(list)
-    bacs = defaultdict(list)
-    graphs = defaultdict(set)
-
-    for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
-        multi = entry.properties["multiplier"]
-        energy = entry.properties["energy_per_bb"]
-        bac_angle = entry.properties["forcefield_dict"]["v_dict"]["b_a_c"]
-
-        lig, multiplier, idx, mash_idx = entry.key.split("_")
-        if entry.properties["num_components"] > 1:
-            continue
-
-        energies[multi].append((bac_angle, energy, entry.key))
-        bacs[bac_angle].append((multi, energy, entry.key))
-        graphs[multi].add(idx)
-
-    fig, ax = plt.subplots(figsize=(8, 2))
-    for i, multi in enumerate(sorted([int(i) for i in energies])):
-        idx = str(multi)
-        logging.info(
-            "there are %s graphs in m=%s", len(list(graphs[idx])), idx
-        )
-
-        bac_line = []
-        for bac_angle in sorted(bacs):
-            rel_energies = [i[1] for i in energies[idx] if i[0] == bac_angle]
-            if len(rel_energies) == 0:
-                continue
-            min_energy = min(rel_energies)
-            bac_line.append((bac_angle, min_energy))
-
-            found_names_minus_mash = set()
-            stable = []
-            for entry_data in energies[idx]:
-                if (
-                    entry_data[0] == bac_angle
-                    and entry_data[1] < isomer_energy()
-                ):
-                    names_minus_mash = "_".join(entry_data[-1].split("_")[:-1])
-
-                    if names_minus_mash in found_names_minus_mash:
-                        continue
-                    found_names_minus_mash.add(names_minus_mash)
-                    stable.append(entry_data)
-
-        ax.plot(
-            [i[0] for i in bac_line],
-            [i[1] for i in bac_line],
-            c=multi_cmap[str(multi)],
-            ls="-",
-            marker="o",
-            markersize=10,
-            markeredgecolor="k",
-            alpha=1.0,
-            zorder=2,
-            label=f"M{idx}",
-        )
-
-    ax.tick_params(axis="both", which="major", labelsize=16)
-    ax.axhspan(ymin=0, ymax=isomer_energy(), facecolor="k", alpha=0.05)
-    ax.set_ylabel(eb_str(), fontsize=16)
-    ax.set_xlim(85, 155)
-    ax.set_xticks([90, 100, 110, 120, 130, 140, 150])
-    ax.set_ylim(0, 2)
-
-    leg = ax.legend(ncols=3, fontsize=12)
-    for lh in leg.legend_handles:
-        lh.set_alpha(1)
-
-    ax.set_xlabel("$bac$ angle [$^\\circ$]", fontsize=16)
 
     fig.tight_layout()
     fig.savefig(figure_dir / filename, dpi=360, bbox_inches="tight")
@@ -494,7 +402,55 @@ def make_summary_plot(
     plt.close()
 
 
-def main() -> None:  # noqa: PLR0915, C901, PLR0912
+def plot_skew_energy(
+    database_path: pathlib.Path,
+    figure_dir: pathlib.Path,
+    filename: str,
+) -> None:
+    """Visualise energies."""
+    fig, ax = plt.subplots(figsize=(8, 5))
+
+    xys = []
+    for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
+        # Only do base entries.
+        if "lowest_e_of_mash" not in entry.properties:
+            continue
+
+        skewness = float(entry.properties["skewness"])
+        energy = float(entry.properties["energy_per_bb"])
+        xys.append((skewness, energy))
+
+    ax.scatter(
+        [i[0] for i in xys],
+        [i[1] for i in xys],
+        c="tab:blue",
+        s=50,
+        alpha=1,
+        ec="w",
+        rasterized=True,
+    )
+
+    ax.tick_params(axis="both", which="major", labelsize=16)
+    ax.set_xlabel("skewness", fontsize=16)
+    ax.set_ylabel(eb_str(), fontsize=16)
+    ax.set_yscale("log")
+    ax.legend(ncols=3, fontsize=16)
+
+    fig.tight_layout()
+    fig.savefig(
+        figure_dir / filename,
+        dpi=360,
+        bbox_inches="tight",
+    )
+    fig.savefig(
+        figure_dir / filename.replace(".png", ".pdf"),
+        dpi=360,
+        bbox_inches="tight",
+    )
+    plt.close()
+
+
+def main() -> None:  # noqa: C901, PLR0912, PLR0915
     """Run script."""
     args = _parse_args()
 
@@ -508,7 +464,6 @@ def main() -> None:  # noqa: PLR0915, C901, PLR0912
     ligand_dir = wd / f"{run_prefix}_ligands"
     data_dir = wd / f"{run_prefix}_data"
     database_path = data_dir / f"{run_prefix}_run.db"
-    timing_file = data_dir / f"{run_prefix}_times.csv"
 
     calculation_dir.mkdir(exist_ok=True)
     structure_dir.mkdir(exist_ok=True)
@@ -520,18 +475,22 @@ def main() -> None:  # noqa: PLR0915, C901, PLR0912
     tetrato_prec = cgx.molecular.FourC1Arm(bead=tetra_bead, abead1=binder_bead)
     stoichimetry_l_m = (2, 1)
     studies = (
-        {"bac": 90, "multi": (1, 2)},
-        {"bac": 95, "multi": (1, 2)},
-        {"bac": 105, "multi": (1, 2, 3)},
-        {"bac": 110, "multi": (1, 2, 3)},
-        {"bac": 115, "multi": (1, 2, 3, 4)},
-        {"bac": 120, "multi": (1, 2, 3, 4)},
-        {"bac": 125, "multi": (1, 2, 4)},
-        {"bac": 130, "multi": (1, 2, 6)},
-        {"bac": 135, "multi": (1, 2, 6, 8)},
-        {"bac": 140, "multi": (1, 2, 6, 8)},
-        {"bac": 145, "multi": (1, 2, 8, 12)},
-        {"bac": 150, "multi": (1, 2, 12)},
+        {"bac": 90, "multi": (2, 3, 4)},
+        {"bac": 95, "multi": (2, 3, 4)},
+        {"bac": 100, "multi": (2, 3, 4)},
+        {"bac": 105, "multi": (2, 3, 4)},
+        {"bac": 110, "multi": (2, 3, 4)},
+        {"bac": 115, "multi": (2, 3, 4)},
+        {"bac": 120, "multi": (2, 3, 4, 6, 8)},
+        {"bac": 125, "multi": (2, 3, 4, 6, 8)},
+        {"bac": 130, "multi": (2, 3, 4, 6, 8)},
+        {"bac": 135, "multi": (2, 3, 4, 6, 8)},
+        {"bac": 140, "multi": (2, 3, 4, 6, 8)},
+        {"bac": 145, "multi": (2, 3, 4, 6, 8, 12)},
+        {"bac": 150, "multi": (2, 3, 4, 6, 8, 12)},
+        {"bac": 155, "multi": (2, 3, 4, 6, 8, 12, 24)},
+        {"bac": 160, "multi": (2, 3, 4, 6, 8, 12, 24)},
+        {"bac": 165, "multi": (2, 3, 4, 6, 8, 12, 24)},
     )
     ligands = {
         str(i["bac"]): {
@@ -545,6 +504,8 @@ def main() -> None:  # noqa: PLR0915, C901, PLR0912
         }
         for i in studies
     }
+
+    max_num = 1000
 
     if args.run:
         for lig in ligands:
@@ -590,111 +551,169 @@ def main() -> None:  # noqa: PLR0915, C901, PLR0912
                     multiplier,
                     iterator.count_graphs(),
                 )
-                raise SystemExit
 
-                for idx, topology_code in enumerate(iterator.yield_graphs()):
-                    if max_num is not None and idx > max_num:
+                count = 0
+                for topology_code in iterator.yield_graphs():
+                    if max_num is not None and count > max_num:
+                        logger.info("stopping iteration")
                         break
 
-                    # Do the construction.
-                    nx_graph = topology_code.get_nx_graph()
-                    # Handle problems with small topologies.
-                    try:
-                        vertex_position_setters = (
-                            None,
-                            nx.spectral_layout(nx_graph, dim=3),
-                            nx.spring_layout(nx_graph, dim=3),
-                            nx.kamada_kawai_layout(nx_graph, dim=3),
-                        )
-                    except ValueError:
-                        vertex_position_setters = (None,)
+                    if topology_code.contains_doubles():
+                        count += 1
 
-                    for mash_idx, nx_positions in enumerate(
-                        vertex_position_setters
+                    s = time.time()
+                    config_name = f"{lig}_{multiplier}_{topology_code.idx}"
+
+                    if cgx.utilities.AtomliteDatabase(
+                        database_path
+                    ).has_molecule(key=config_name):
+                        continue
+
+                    conformer_db_path = calculation_dir / f"{config_name}.db"
+                    for midx, (method, layout_type, scale) in enumerate(
+                        attempts
                     ):
-                        if nx_positions is not None:
-                            vertex_positions = {
-                                idx: np.array(nx_positions[idx]) * 10
-                                for idx in topology_code.get_nx_graph().nodes
-                            }
-                            opt_function = cgx.scram.optimise_cage
-                        else:
-                            vertex_positions = None
-                            opt_function = cgx.scram.graph_optimise_cage
-
-                        # Do the construction.
-                        constructed_molecule = (
-                            cgx.scram.try_except_construction(
-                                iterator=iterator,
-                                topology_code=topology_code,
-                                vertex_positions=vertex_positions,
-                            )
-                        )
-
-                        name = f"{lig}_{multiplier}_{idx}_{mash_idx}"
-                        constructed_molecule.write(
-                            structure_dir / f"{name}_unopt.mol"
-                        )
-                        num_vertices = iterator.get_num_building_blocks()
-
-                        # Optimise and save.
-                        logging.info("building %s", name)
+                        name = f"{config_name}_{midx}"
 
                         try:
-                            st1 = time.time()
-                            if vertex_positions is None:
-                                raise SystemExit("implement this cheap one")
-                                conformer = opt_function(
-                                    molecule=constructed_molecule,
-                                    name=name,
-                                    output_dir=calculation_dir,
-                                    forcefield=forcefield,
-                                    platform=None,
-                                    database_path=database_path,
-                                )
-                            else:
-                                potential_names = [
-                                    f"{lig}_{multiplier}_{idx}_{nmash_idx}"
-                                    for nmash_idx in it.product(
-                                        [0, 1, 2, 3],
-                                    )
-                                ]
-                                conformer = opt_function(
-                                    molecule=constructed_molecule,
-                                    name=name,
-                                    output_dir=calculation_dir,
-                                    forcefield=forcefield,
-                                    platform=None,
-                                    database_path=database_path,
-                                    potential_names=potential_names,
-                                )
-
-                            et1 = time.time()
-                            if conformer is not None:
-                                conformer.molecule.with_centroid(
-                                    (0, 0, 0)
-                                ).write(
-                                    str(structure_dir / f"{name}_optc.mol")
-                                )
-
-                            st2 = time.time()
-                            analyse_cage(
-                                database_path=database_path,
-                                name=name,
-                                forcefield=forcefield,
-                                iterator=iterator,
+                            constructed_molecule = construct_cage(
+                                method=method,
+                                layout_type=layout_type,  # type:ignore[arg-type]
+                                scale=scale,  # type:ignore[arg-type]
                                 topology_code=topology_code,
+                                iterator=iterator,
+                                configuration=None,
+                                vertex_positions=None,
                             )
-                            et2 = time.time()
+                        except ValueError:
+                            continue
 
-                            with timing_file.open("a") as f:
-                                f.write(
-                                    f"{lig},{multiplier},{num_vertices},{idx},"
-                                    f"{mash_idx},{et1 - st1},{et2 - st2}\n"
+                        # Optimise and save.
+                        logger.info("building %s", name)
+
+                        try:
+                            conformer = custom_optimise_cage(
+                                molecule=constructed_molecule,
+                                name=name,
+                                output_dir=calculation_dir,
+                                forcefield=forcefield,
+                                platform=None,
+                                database_path=conformer_db_path,
+                                potential_names=[],
+                            )
+
+                            if (
+                                conformer is not None
+                                and conformer.energy_decomposition[
+                                    "total energy"
+                                ][0]
+                                is not None
+                            ):
+                                num_components = len(
+                                    stko.Network.init_from_molecule(
+                                        conformer.molecule
+                                    ).get_connected_components()
                                 )
 
-                        except OpenMMException:
-                            logging.info("failed optimisation of %s", name)
+                                energy_per_bb = (
+                                    cgx.utilities.get_energy_per_bb(
+                                        energy_decomposition=(
+                                            conformer.energy_decomposition
+                                        ),
+                                        number_building_blocks=(
+                                            iterator.get_num_building_blocks()
+                                        ),
+                                    )
+                                )
+
+                                properties = {
+                                    "forcefield_dict": (
+                                        forcefield.get_forcefield_dictionary()
+                                    ),
+                                    "energy_per_bb": energy_per_bb,
+                                    "num_components": num_components,
+                                    "mash_idx": midx,
+                                    "config_name": config_name,
+                                    "num_bbs": (
+                                        iterator.get_num_building_blocks()
+                                    ),
+                                    "multiplier": str(multiplier),
+                                    "topology_code_vmap": tuple(
+                                        (int(i[0]), int(i[1]))
+                                        for i in topology_code.vertex_map
+                                    ),
+                                    "skewness": (
+                                        topology_code.get_skewness_upper_bound()
+                                    ),
+                                }
+                                cgx.utilities.AtomliteDatabase(
+                                    conformer_db_path
+                                ).add_properties(
+                                    key=name,
+                                    property_dict=properties,  # type:ignore[arg-type]
+                                )
+
+                        except (OpenMMException, ValueError):
+                            logger.info("failed optimisation of %s", name)
+
+                    conformer_db = cgx.utilities.AtomliteDatabase(
+                        conformer_db_path
+                    )
+                    min_energy_structure = None
+                    min_energy = float("inf")
+                    min_energy_key = None
+                    for entry in conformer_db.get_entries():
+                        # Handle failed opt.
+                        if "energy_per_bb" not in entry.properties:
+                            continue
+
+                        if (
+                            float(entry.properties["energy_per_bb"])  # type:ignore[arg-type]
+                            < min_energy
+                        ):
+                            min_energy = float(
+                                entry.properties["energy_per_bb"]  # type:ignore[arg-type]
+                            )
+                            min_energy_structure = conformer_db.get_molecule(
+                                key=entry.key
+                            )
+                            min_energy_key = entry.key
+
+                    if min_energy_structure is None:
+                        return min_energy
+
+                    # To file.
+                    min_energy_structure.write(  # type:ignore[union-attr]
+                        str(structure_dir / f"{config_name}_optc.mol")
+                    )
+                    logger.info(
+                        "Time taken for full opt: %s",
+                        round(time.time() - s, 2),
+                    )
+
+                    # To database.
+                    cgx.utilities.AtomliteDatabase(database_path).add_molecule(
+                        molecule=min_energy_structure,  # type:ignore[arg-type]
+                        key=config_name,
+                    )
+                    initial_properties = (
+                        cgx.utilities.AtomliteDatabase(conformer_db_path)
+                        .get_entry(min_energy_key)
+                        .properties
+                    )
+                    cgx.utilities.AtomliteDatabase(
+                        database_path
+                    ).add_properties(
+                        key=config_name,
+                        property_dict=initial_properties,
+                    )
+
+                    properties = {
+                        "lowest_e_of_mash": True,
+                    }
+                    cgx.utilities.AtomliteDatabase(
+                        database_path
+                    ).add_properties(key=config_name, property_dict=properties)
 
                 make_plot(
                     database_path=database_path,
@@ -708,28 +727,22 @@ def main() -> None:  # noqa: PLR0915, C901, PLR0912
         figure_dir=figure_dir,
         filename=f"{run_prefix}_2.png",
     )
-    make_timings_plot(
-        timing_file=timing_file,
-        figure_dir=figure_dir,
-        filename=f"{run_prefix}_times.png",
-    )
-    make_main_plot(
-        database_path=database_path,
-        figure_dir=figure_dir,
-        filename=f"{run_prefix}_1c.png",
-    )
-
     make_plot(
         database_path=database_path,
         figure_dir=figure_dir,
         filename=f"{run_prefix}_1.png",
     )
-
     make_opt_plot(
         database_path=database_path,
         figure_dir=figure_dir,
         filename=f"{run_prefix}_5.png",
     )
+    plot_skew_energy(
+        database_path=database_path,
+        figure_dir=figure_dir,
+        filename=f"{run_prefix}_6.png",
+    )
+    return None
 
 
 if __name__ == "__main__":

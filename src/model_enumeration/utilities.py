@@ -12,16 +12,16 @@ tstr_cmap = mpl.colormaps["tab20"].resampled(20)
 multi_cmap = {
     "1": to_hex(tstr_cmap(0.05)),
     "2": to_hex(tstr_cmap(0.0)),
-    "3": to_hex(tstr_cmap(0.1)),
-    "4": to_hex(tstr_cmap(0.2)),
-    "5": to_hex(tstr_cmap(0.3)),
-    "6": to_hex(tstr_cmap(0.4)),
-    "7": to_hex(tstr_cmap(0.5)),
-    "8": to_hex(tstr_cmap(0.6)),
-    "9": to_hex(tstr_cmap(0.7)),
-    "10": to_hex(tstr_cmap(0.8)),
-    "11": to_hex(tstr_cmap(0.15)),
-    "12": to_hex(tstr_cmap(0.9)),
+    "3": to_hex(tstr_cmap(0.15)),
+    "4": to_hex(tstr_cmap(0.1)),
+    "5": to_hex(tstr_cmap(0.25)),
+    "6": to_hex(tstr_cmap(0.2)),
+    "7": to_hex(tstr_cmap(0.35)),
+    "8": to_hex(tstr_cmap(0.3)),
+    "9": to_hex(tstr_cmap(0.45)),
+    "10": to_hex(tstr_cmap(0.4)),
+    "11": to_hex(tstr_cmap(0.55)),
+    "12": to_hex(tstr_cmap(0.5)),
 }
 topology_cmap = {
     "2P4": to_hex(tstr_cmap(0.0)),
@@ -106,7 +106,7 @@ def eb_str(no_unit: bool = False) -> str:
     if no_unit:
         return r"$E_{\mathrm{b}}$"
 
-    return r"$E_{\mathrm{b}}$ [kJmol$^{-1}$]"
+    return r"$E_{\mathrm{b}}$ / kJmol$^{-1}$"
 
 
 def isomer_energy() -> float:

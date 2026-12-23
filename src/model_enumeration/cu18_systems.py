@@ -4,18 +4,17 @@ import argparse
 import logging
 import os
 import pathlib
-import time
 from collections import abc, defaultdict
 
 # A fix for something with threads.
 os.environ["OMP_NUM_THREADS"] = "6"
+
+
 import agx
-import atomlite
 import cgexplore as cgx
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
-import stk
 import stko
 from openmm import OpenMMException
 from rdkit import RDLogger
@@ -35,17 +34,15 @@ from model_enumeration.mgen_utilities import (
     precursors_to_forcefield,
     tetra_bead,
 )
-from model_enumeration.utilities import (
-    eb_str,
-    isomer_energy,
-    multi_cmap,
-)
+from model_enumeration.utilities import eb_str, isomer_energy, multi_cmap
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
 )
+logger = logging.getLogger(__name__)
 RDLogger.DisableLog("rdApp.*")
+
 attempts = (
     # (None, None, None), # noqa: ERA001
     ("set", "kamada", 10),
@@ -55,111 +52,61 @@ attempts = (
     ("regraphed", "kamada", 10),
 )
 seed_cs = {
-    4: "tab:blue",
-    12689: "tab:orange",
-    18: "tab:green",
-    999: "tab:red",
-    142: "tab:purple",
-    6582: "tab:cyan",
+    809: plt.cm.tab20(0),
+    26: plt.cm.tab20(1),
+    8: plt.cm.tab20(2),
+    872396: plt.cm.tab20(3),
+    22: plt.cm.tab20(4),
+    3536: plt.cm.tab20(5),
+    7354: plt.cm.tab20(6),
+    987091: plt.cm.tab20(7),
 }
 
 
-def make_summary_plot(
+def make_summary_plot2(
     database_path: pathlib.Path,
     figure_dir: pathlib.Path,
     filename: str,
-    pairs: list[tuple[str, str]],
-    width_height: tuple[float, float] = (7, 10),
 ) -> dict:
     """Visualise energies."""
-    fig, ax = plt.subplots(figsize=width_height)
-    energies = {}
+    fig, ax = plt.subplots(figsize=(8, 5))
 
-    xs = []
+    x_start = {i: i * 1.1 for i in range(2, 10)}
 
+    xys = []
     for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
         if "lowest_e_of_mash" not in entry.properties:
             continue
+
         multi = str(entry.properties["multiplier"])
-        if multi not in xs:
-            xs.append(multi)
+        stoichstring = entry.properties["stoichstring"]
+        l1, l2, m = stoichstring.split("-")
+        colour = "k" if l1 == "0" or l2 == "0" else multi_cmap[multi]
 
-        pair = tuple(entry.properties["pair"].split("_"))
-        if len(pair) > 3:  # noqa: PLR2004
-            msg = f"is {pair} right? ({entry.properties['pair']})"
-            raise RuntimeError(msg)
-        if len(pair) == 3:  # noqa: PLR2004
-            pair = (pair[0], pair[1] + "_" + pair[2])
+        x = x_start[int(multi)]
+        x += int(stoichstring.split("-")[0]) / (2 * int(multi))
+        xys.append((x, entry.properties["energy_per_bb"], colour))
 
-        tidx = entry.properties["topology_idx"]
-        bidx = entry.properties["bb_config_idx"]
-        midx = entry.properties["mash_idx"]
-        energy = entry.properties["energy_per_bb"]
-
-        if (pair, multi) not in energies:
-            energies[(pair, multi)] = []
-
-        if entry.properties["num_components"] > 1:
-            continue
-        energies[(pair, multi)].append((round(energy, 4), tidx, bidx, midx))
-
-    # create the new map
-    cmap = plt.cm.Blues_r  # define the colormap
-    # extract all colors from the .jet map
-    cmaplist = [cmap(i) for i in range(cmap.N)]
-    cmap = mpl.colors.LinearSegmentedColormap.from_list(
-        "Custom cmap", cmaplist, cmap.N
+    ax.scatter(
+        [i[0] for i in xys],
+        [i[1] for i in xys],
+        c=[i[2] for i in xys],
+        ec="none",
+        marker="o",
+        alpha=1,
+        s=20,
+        zorder=-2,
     )
-
-    # define the bins and normalize
-    bounds = [0, 0.3, 1.0, 5.0, 10.0]
-    norm = mpl.colors.BoundaryNorm(bounds, cmap.N)
-    for (pair, multi), evalues in energies.items():
-        sorted_energies = sorted(evalues, key=lambda p: p[0])
-        min_energy = sorted_energies[0]
-
-        x = xs.index(multi)
-        y = [i[0] for i in pairs].index(pair)
-
-        ax.scatter(
-            x,
-            y,
-            c=min_energy[0],
-            alpha=1.0,
-            edgecolor="k",
-            s=200,
-            marker="s",
-            cmap=cmap,
-            norm=norm,
-        )
-        ax.text(
-            x=x + 0.5,
-            y=y,
-            s=f"t:{min_energy[1]},b:{min_energy[2]}",
-            horizontalalignment="center",
-            verticalalignment="center_baseline",
-            color="k",
-            fontsize=10,
-        )
 
     ax.tick_params(axis="both", which="major", labelsize=16)
-    ax.set_xlabel("multiplier", fontsize=16)
-    ax.set_xticks(list(range(len(xs))))
-    ax.set_xticklabels(xs)
-    ax.set_yticks(list(range(len(pairs))))
-    ax.set_yticklabels(["_".join(i) for i in [i[0] for i in pairs]])
+    ax.set_xticks(list(x_start.values()))
+    ax.set_xticklabels([str(i) for i in x_start], fontsize=16)
+    ax.set_ylabel(eb_str(), fontsize=16)
+    ax.set_yscale("log")
+    ax.axhspan(ymin=0, ymax=isomer_energy(), facecolor="k", alpha=0.05)
 
-    for i in list(range(len(xs))):
-        ax.axvline(int(i) + 0.8, c="k", alpha=0.5)
-
-    cbar_ax = fig.add_axes([1.01, 0.2, 0.02, 0.7])
-    cbar = fig.colorbar(
-        mpl.cm.ScalarMappable(norm=norm, cmap=cmap),
-        cax=cbar_ax,
-        orientation="vertical",
-    )
-    cbar.ax.tick_params(labelsize=16)
-    cbar.set_label(f"1:1:1 {eb_str()}", fontsize=16)
+    for i in range(2, 10):
+        ax.axvline(x_start[i], c="k", zorder=-2)
 
     fig.tight_layout()
     fig.savefig(
@@ -175,108 +122,112 @@ def make_summary_plot(
     plt.close()
 
 
-def make_summary_plot2(  # noqa: C901, PLR0912
+def make_summary_plot(  # noqa: PLR0915
     database_path: pathlib.Path,
     figure_dir: pathlib.Path,
-    structure_dir: pathlib.Path,
     filename: str,
-    pairs: list[tuple[str, str]],
+    width_height: tuple[float, float] = (7, 10),
 ) -> dict:
     """Visualise energies."""
-    fig, (axx, ax) = plt.subplots(
-        nrows=2,
-        figsize=(16, 6),
-        height_ratios=[1, 3],
-        sharex=True,
-    )
+    fig, ax = plt.subplots(figsize=width_height)
+    energies = {}
 
-    x_multi_mins = {i: defaultdict(float) for i in multi_cmap}
-    x_count = {i: defaultdict(int) for i in multi_cmap}
-    min_at_all_xs = defaultdict(int)
+    xs = []
+    stoichs = set()
     for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
         if "lowest_e_of_mash" not in entry.properties:
             continue
         multi = str(entry.properties["multiplier"])
+        if multi not in xs:
+            xs.append(multi)
 
-        pair = tuple(entry.properties["pair"].split("_"))
-        if len(pair) > 3:  # noqa: PLR2004
-            msg = f"is {pair} right? ({entry.properties['pair']})"
-            raise RuntimeError(msg)
-        if len(pair) == 3:  # noqa: PLR2004
-            pair = (pair[0], pair[1] + "_" + pair[2])
+        stoichstring = entry.properties["stoichstring"]
 
-        x = [i[0] for i in pairs].index(pair)
-        x_count[multi][x] += 1
+        tidx = entry.properties["topology_idx"]
+        bidx = entry.properties["bb_config_idx"]
+        midx = entry.properties["mash_idx"]
         energy = entry.properties["energy_per_bb"]
 
-        if energy < 1:
-            stk.BuildingBlock.init_from_rdkit_mol(
-                atomlite.json_to_rdkit(entry.molecule)
-            ).write(structure_dir / f"{entry.key}_optc.mol")
+        if (stoichstring, multi) not in energies:
+            energies[(stoichstring, multi)] = []
 
         if entry.properties["num_components"] > 1:
             continue
-
-        if x not in x_multi_mins[multi]:
-            x_multi_mins[multi][x] = energy
-        else:
-            x_multi_mins[multi][x] = min((x_multi_mins[multi][x], energy))
-
-        if x not in min_at_all_xs:
-            min_at_all_xs[x] = energy
-        else:
-            min_at_all_xs[x] = min((min_at_all_xs[x], energy))
-
-    for i in range(len(pairs) - 1):
-        ax.axvline(x=i + 0.5, c="k", alpha=0.2)
-        axx.axvline(x=i + 0.5, c="k", alpha=0.2)
-
-    for multi in multi_cmap:
-        if len(x_multi_mins[multi]) == 0:
-            continue
-        edict = x_multi_mins[multi]
-
-        ax.plot(
-            sorted(edict),
-            [edict[i] for i in sorted(edict)],
-            c="none",
-            markerfacecolor=multi_cmap[multi],
-            mec="k",
-            marker="o",
-            alpha=1,
-            markersize=12,
+        energies[(stoichstring, multi)].append(
+            (round(energy, 4), tidx, bidx, midx)
         )
-        axx.plot(
-            list(x_count[multi]),
-            [x_count[multi][i] for i in x_count[multi]],
-            c="none",
-            markerfacecolor=multi_cmap[multi],
-            mec="k",
-            marker="o",
-            zorder=2,
-            markersize=12,
-        )
+        stoichs.add(stoichstring)
 
-    ax.plot(
-        sorted(min_at_all_xs),
-        [min_at_all_xs[i] for i in sorted(min_at_all_xs)],
-        c="k",
-        alpha=1,
-        zorder=-1,
+    # create the new map
+    cmap = plt.cm.Blues_r  # define the colormap
+    # extract all colors from the .jet map
+    cmaplist = [cmap(i) for i in range(cmap.N)]
+    cmap = mpl.colors.LinearSegmentedColormap.from_list(
+        "Custom cmap", cmaplist, cmap.N
     )
+    stoichs = list(stoichs)
+
+    # define the bins and normalize
+    bounds = [0, 0.1, 0.2, 0.3, 0.5, 1.0, 2.0]
+    norm = mpl.colors.BoundaryNorm(bounds, cmap.N)
+    ys = set()
+    for (stoichstring, multi), evalues in energies.items():
+        sorted_energies = sorted(evalues, key=lambda p: p[0])
+        min_energy = sorted_energies[0]
+
+        x = xs.index(multi)
+        y = int(stoichstring.split("-")[0])
+        ys.add(y)
+
+        marker = (
+            "s"
+            if len([i for i in stoichstring.split("-") if i != "0"]) == 3  # noqa: PLR2004
+            else "X"
+        )
+
+        ax.scatter(
+            x,
+            y,
+            c=min_energy[0],
+            alpha=1.0,
+            edgecolor="k",
+            s=200,
+            marker=marker,
+            cmap=cmap,
+            norm=norm,
+        )
+        ax.text(
+            x=x + 0.5,
+            y=y,
+            s=f"t:{min_energy[1]},b:{min_energy[2]}",
+            horizontalalignment="center",
+            verticalalignment="center_baseline",
+            color="k",
+            fontsize=10,
+        )
 
     ax.tick_params(axis="both", which="major", labelsize=16)
-    ax.set_xticks(list(range(len(pairs))))
-    ax.set_xticklabels(
-        ["_".join(i) for i in [i[0] for i in pairs]], rotation=90
-    )
-    ax.set_ylabel(eb_str(), fontsize=16)
-    ax.set_yscale("log")
-    ax.set_xlim(-0.5, len(pairs) - 0.5)
-    ax.axhspan(ymin=0, ymax=isomer_energy(), facecolor="k", alpha=0.05)
+    ax.set_xlabel("multiplier", fontsize=16)
+    ax.set_ylabel("L1 count", fontsize=16)
+    ax.set_xticks(list(range(len(xs))))
+    ax.set_xticklabels(xs)
+    ax.set_yticks(sorted(ys))
 
-    axx.tick_params(axis="both", which="major", labelsize=16)
-    axx.set_ylabel("calcs", fontsize=16)
+    for i in list(range(len(xs))):
+        ax.axvline(int(i) + 0.8, c="k", alpha=0.5, lw=2)
+
+    for i in ys:
+        if i % 2 == 0:
+            ax.axhline(i, c="tab:gray", alpha=0.5, ls="--")
+
+    cbar_ax = fig.add_axes([1.01, 0.2, 0.02, 0.7])
+    cbar = fig.colorbar(
+        mpl.cm.ScalarMappable(norm=norm, cmap=cmap),
+        cax=cbar_ax,
+        orientation="vertical",
+    )
+    cbar.ax.tick_params(labelsize=16)
+    cbar.set_label(f"{eb_str()}", fontsize=16)
 
     fig.tight_layout()
     fig.savefig(
@@ -300,16 +251,7 @@ def make_opt_plot(
     """Visualise stage of the optimisation produces the low-E conformer."""
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    stages = (
-        "opt1",
-        "nx00",
-        "nx10",
-        "nx01",
-        "nx11",
-        "nx02",
-        "nx12",
-        "ropt",
-    )
+    stages = ("opt1", "shifted", "smd")
 
     sources = {i: 0 for i in stages}
     mide_sources = {i: 0 for i in stages}
@@ -318,8 +260,6 @@ def make_opt_plot(
     for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
         # Only do base entries.
         if "is_base" not in entry.properties:
-            continue
-        if entry.properties["stoichstring"] != "9-9-9":
             continue
 
         sources[entry.properties["source"]] += 1
@@ -381,7 +321,7 @@ def make_opt_plot(
 
 
 def add_generation_information(
-    database_path: pathlib.Path,
+    database: cgx.utilities.AtomliteDatabase,
     generation: cgx.systems_optimisation.Generation,
     seed: int,
     generation_id: int,
@@ -391,9 +331,9 @@ def add_generation_information(
         topology_idx, topology_code = cs.get_topology_information()
         building_block_config = cs.get_building_block_configurations()[0]
         name = f"{cs.prefix}_{topology_idx}_b{building_block_config.idx}"
-        entry = cgx.utilities.AtomliteDatabase(database_path).get_entry(name)
+        entry = database.get_entry(name)
         if "generation_id" not in entry.properties:
-            cgx.utilities.AtomliteDatabase(database_path).add_properties(
+            database.add_properties(
                 key=name,
                 property_dict={
                     "generation_id": generation_id,
@@ -593,6 +533,7 @@ def structure_function(  # noqa: C901, PLR0912, PLR0915
                     # Add here, if it gets here, then it is not duplicate.
                     "is_duplicate": False,
                     "num_duplicates": 0,
+                    "skewness": topology_code.get_skewness_upper_bound(),
                 }
                 cgx.utilities.AtomliteDatabase(
                     conformer_db_path
@@ -650,70 +591,6 @@ def structure_function(  # noqa: C901, PLR0912, PLR0915
     return
 
 
-def plot_timings(figure_dir: pathlib.Path, data_dir: pathlib.Path) -> None:
-    """Plot timings."""
-    fig, ax = plt.subplots(figsize=(8, 5))
-    for num_processes in (1, 2, 3, 4, 5, 6, 7, 8):
-        timing_file = data_dir / f"np_{num_processes}.txt"
-        if not timing_file.exists():
-            continue
-        with timing_file.open("r") as f:
-            lines = f.readlines()
-        str_times = [float(i.strip().split(",")[0]) for i in lines]
-        fit_times = [float(i.strip().split(",")[1]) for i in lines]
-        if num_processes == 1:
-            lbl1 = "structure"
-            lbl2 = "fitness"
-        else:
-            lbl1 = None
-            lbl2 = None
-        ax.scatter(
-            [num_processes for i in str_times],
-            str_times,
-            c="tab:blue",
-            s=40,
-            edgecolor="none",
-            alpha=0.4,
-        )
-        ax.scatter(
-            [num_processes for i in fit_times],
-            fit_times,
-            c="tab:orange",
-            s=40,
-            edgecolor="none",
-            alpha=0.4,
-        )
-        ax.scatter(
-            num_processes,
-            sum(str_times) / len(str_times),
-            c="tab:blue",
-            s=100,
-            edgecolor="k",
-            label=lbl1,
-        )
-        ax.scatter(
-            num_processes,
-            sum(fit_times) / len(fit_times),
-            c="tab:orange",
-            s=100,
-            edgecolor="k",
-            label=lbl2,
-        )
-    ax.tick_params(axis="both", which="major", labelsize=16)
-    ax.set_xlabel("num processes", fontsize=16)
-    ax.set_ylabel("time [s]", fontsize=16)
-    ax.set_ylim(0, None)
-    ax.legend(fontsize=16)
-
-    fig.tight_layout()
-    fig.savefig(
-        figure_dir / "timings.png",
-        dpi=360,
-        bbox_inches="tight",
-    )
-    plt.close()
-
-
 def plot_counters(  # noqa: C901, PLR0912, PLR0915
     database_path: pathlib.Path,
     stoichstring: str,
@@ -724,8 +601,6 @@ def plot_counters(  # noqa: C901, PLR0912, PLR0915
     """Visualise energies."""
     fig, (axx, ax1) = plt.subplots(ncols=2, figsize=(16, 5))
 
-    count_has_parallels = {True: 0, False: 0}
-    has_parallels = {True: [], False: []}
     gen_entries = {}
     done = 0
     done_path = {}
@@ -744,8 +619,6 @@ def plot_counters(  # noqa: C901, PLR0912, PLR0915
             continue
 
         energy = entry.properties["energy_per_bb"]
-        count_has_parallels[entry.properties["contains_parallels"]] += 1
-        has_parallels[entry.properties["contains_parallels"]].append(energy)
 
         if energy < 0.1:  # noqa: PLR2004
             c = "tab:blue"
@@ -808,19 +681,11 @@ def plot_counters(  # noqa: C901, PLR0912, PLR0915
 
     nadded = []
     nduplicates = []
-    nparallels = []
+
     cumul = []
     for gen_id, gen_list in gen_entries.items():
         nduplicates.append(
             sum([1 if i.properties["is_duplicate"] else 0 for i in gen_list])
-        )
-        nparallels.append(
-            sum(
-                [
-                    1 if i.properties["contains_parallels"] else 0
-                    for i in gen_list
-                ]
-            )
         )
         nadded.append(len(gen_list))
         if gen_id == 0:
@@ -831,16 +696,6 @@ def plot_counters(  # noqa: C901, PLR0912, PLR0915
             except IndexError:
                 break
 
-    axx.plot(
-        nparallels,
-        markerfacecolor="#F9A03F",
-        lw=2,
-        label="n. parallels",
-        c="k",
-        marker="o",
-        markersize=10,
-        markeredgecolor="k",
-    )
     axx.plot(
         nadded,
         markerfacecolor="#086788",
@@ -870,112 +725,6 @@ def plot_counters(  # noqa: C901, PLR0912, PLR0915
     if len(cumul) > 0:
         axx.set_title(f"tot. gen: {cumul[-1]}", fontsize=16)
 
-    fig.tight_layout()
-    fig.savefig(
-        figure_dir / filename,
-        dpi=360,
-        bbox_inches="tight",
-    )
-    fig.savefig(
-        figure_dir / filename.replace(".png", ".pdf"),
-        dpi=360,
-        bbox_inches="tight",
-    )
-    plt.close()
-
-
-def plot_vs_parallels(
-    database_path: pathlib.Path,
-    figure_dir: pathlib.Path,
-    stoichstring: str,
-    filename: str,
-    chosen_pair: str,
-) -> dict:
-    """Visualise energies."""
-    fig, ax = plt.subplots(figsize=(8, 5))
-
-    count_has_parallels = {True: 0, False: 0}
-    has_parallels = {True: [], False: []}
-    present_tidx = defaultdict(list)
-    present_bidx = defaultdict(list)
-    for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
-        # Only do base entries.
-        if "is_base" not in entry.properties:
-            continue
-
-        pair = entry.properties["pair"]
-        if pair != chosen_pair:
-            continue
-        if entry.properties["stoichstring"] != stoichstring:
-            continue
-
-        energy = entry.properties["energy_per_bb"]
-        count_has_parallels[entry.properties["contains_parallels"]] += 1
-        has_parallels[entry.properties["contains_parallels"]].append(energy)
-        present_tidx[entry.properties["topology_idx"]].append(energy)
-        present_bidx[entry.properties["bb_config_idx"]].append(energy)
-
-    steps = range(len(count_has_parallels) + 6 - 1, -1, -1)
-    xmin = 0
-    xmax = max(has_parallels[False])
-    xwidth = 0.2
-    ystep = 1
-    xbins = np.arange(xmin - xwidth, xmax + xwidth, xwidth)
-
-    for i, value in enumerate(has_parallels):
-        ax.hist(
-            x=has_parallels[value],
-            bins=xbins,
-            density=True,
-            bottom=steps[i] * ystep,
-            histtype="stepfilled",
-            stacked=True,
-            linewidth=1.0,
-            edgecolor="k",
-            label=f"parallels: {value}",
-        )
-
-    counted = {i: len(present_tidx[i]) for i in present_tidx}
-    top_3 = sorted(counted, key=counted.get, reverse=True)[:3]
-
-    for i, tidx in enumerate(top_3):
-        j = i + len(has_parallels)
-        ax.hist(
-            x=present_tidx[tidx],
-            bins=xbins,
-            density=True,
-            bottom=steps[j] * ystep,
-            histtype="stepfilled",
-            stacked=True,
-            linewidth=1.0,
-            edgecolor="k",
-            label=f"tidx: {tidx}",
-        )
-
-    counted = {i: len(present_bidx[i]) for i in present_bidx}
-    top_3 = sorted(counted, key=counted.get, reverse=True)[:3]
-
-    for i, bidx in enumerate(top_3):
-        j = i + len(has_parallels) + 3
-        ax.hist(
-            x=present_bidx[bidx],
-            bins=xbins,
-            density=True,
-            bottom=steps[j] * ystep,
-            histtype="stepfilled",
-            stacked=True,
-            linewidth=1.0,
-            edgecolor="k",
-            label=f"bidx: {bidx}",
-        )
-
-    ax.tick_params(axis="both", which="major", labelsize=16)
-    ax.set_xlabel(eb_str(), fontsize=16)
-
-    ax.set_ylabel("frequency", fontsize=16)
-    ax.set_yticks([])
-    ax.set_ylim(0, (steps[0] + 1.5) * ystep)
-    ax.legend(fontsize=16)
     fig.tight_layout()
     fig.savefig(
         figure_dir / filename,
@@ -1154,7 +903,7 @@ def plot_idx_completion(
     plt.close()
 
 
-def plot_energies(
+def plot_energies(  # noqa: C901
     database_path: pathlib.Path,
     figure_dir: pathlib.Path,
     filename: str,
@@ -1162,34 +911,28 @@ def plot_energies(
     """Visualise energies."""
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    seeds = {4: 0, 12689: 10, 18: 20, 999: 30, 142: 40, 6582: 60}
+    seeds = {
+        809: 0,
+        26: 10,
+        8: 20,
+        872396: 30,
+        22: 40,
+        3536: 50,
+        7354: 60,
+        987091: 80,
+    }
     stoich_colous = {
         "9-9-9": "tab:green",
         "6-12-9": "tab:blue",
         "12-6-9": "tab:orange",
-        "2-2-2": "gray",
-        "1-3-2": "gray",
-        "3-1-2": "gray",
-        "3-3-3": "gray",
-        "2-4-3": "gray",
-        "4-2-3": "gray",
-        "4-4-4": "gray",
-        "5-5-5": "gray",
-        "6-6-6": "gray",
-        "4-8-6": "gray",
-        "8-4-6": "gray",
-        "7-7-7": "gray",
         "8-8-8": "tab:pink",
+        "12-0-6": "tab:purple",
     }
     pair_markers = {
-        "cs490_cs41c": "o",
-        "cs490_cs41d": "X",
-        "cs490_cs41a": "D",
-        "cs490_cs41b": "P",
+        "cs490_cs41a": "o",
     }
     gen_entries = defaultdict(dict)
     total_min_energy = float("inf")
-
     for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
         # Only do base entries.
         if "is_base" not in entry.properties:
@@ -1222,25 +965,31 @@ def plot_energies(
 
             for gid in sorted(bygen.keys()):
                 key, ey = min(bygen[gid], key=lambda i: i[1])
-
                 if ey < min_energy:
                     min_energy = ey
                     min_energy_key = key
                 xys.append((gid + offset, min_energy))
-        logging.info("for %s, %s is min energy", stoichstring, min_energy_key)
+
+        if min_energy < 1:
+            logging.info(
+                "OF THOSE IN CURRENT SEEDS: for %s, %s is min energy with %a",
+                stoichstring,
+                min_energy_key,
+                round(min_energy, 2),
+            )
+
+        col = stoich_colous.get(stoichstring, "tab:gray")
 
         ax.plot(
             [i[0] for i in xys],
             [i[1] for i in xys],
             lw=2,
-            c=stoich_colous[stoichstring],
+            c=col,
             marker=pair_markers[pair],
             markersize=7,
             markeredgecolor="w",
-            label=f"{pair}: {stoichstring}"
-            if stoich_colous[stoichstring] != "gray"
-            else None,
-            zorder=2 if stoich_colous[stoichstring] != "gray" else -1,
+            label=f"{pair}: {stoichstring}" if col != "tab:gray" else None,
+            zorder=2 if col != "tab:gray" else -1,
         )
 
     ax.tick_params(axis="both", which="major", labelsize=16)
@@ -1250,7 +999,7 @@ def plot_energies(
     ax.axhline(y=total_min_energy, c="k", ls="--", zorder=-2)
     ax.axhspan(0, isomer_energy(), color="tab:grey", alpha=0.2)
     ax.set_yscale("log")
-    ax.set_xlim(-1, 20 + 20 + 10 * 4)
+    ax.set_xlim(-1, None)
 
     ax.legend(ncols=3, fontsize=10)
 
@@ -1268,6 +1017,57 @@ def plot_energies(
     plt.close()
 
 
+def plot_skew_energy(
+    database_path: pathlib.Path,
+    figure_dir: pathlib.Path,
+    filename: str,
+) -> dict:
+    """Visualise energies."""
+    fig, ax = plt.subplots(figsize=(8, 5))
+
+    xys = []
+    for entry in cgx.utilities.AtomliteDatabase(database_path).get_entries():
+        # Only do base entries.
+        if "is_base" not in entry.properties:
+            continue
+
+        skewness = entry.properties["skewness"]
+        energy = entry.properties["energy_per_bb"]
+        xys.append((skewness, energy))
+
+    print(len(xys))
+    ax.scatter(
+        [i[0] for i in xys],
+        [i[1] for i in xys],
+        c="tab:blue",
+        s=50,
+        alpha=1,
+        ec="w",
+        rasterized=True,
+    )
+
+    ax.tick_params(axis="both", which="major", labelsize=16)
+    # ax.set_xlabel("generation", fontsize=16)
+    # ax.set_ylabel(eb_str(), fontsize=16)
+    # ax.set_yscale("log")
+    # ax.set_xlim(-1, 20 + 20 + 10 * 4)
+    ax.legend(ncols=3, fontsize=16)
+
+    fig.tight_layout()
+    fig.savefig(
+        figure_dir / filename,
+        dpi=360,
+        bbox_inches="tight",
+    )
+    fig.savefig(
+        figure_dir / filename.replace(".png", ".pdf"),
+        dpi=360,
+        bbox_inches="tight",
+    )
+    plt.close()
+    raise SystemExit
+
+
 def plot_energies_main(  # noqa: C901, PLR0915
     database_path: pathlib.Path,
     figure_dir: pathlib.Path,
@@ -1283,6 +1083,7 @@ def plot_energies_main(  # noqa: C901, PLR0915
         "6-12-9": "tab:blue",
         "12-6-9": "tab:orange",
         "8-8-8": "tab:pink",
+        "12-0-6": "tab:purple",
     }
 
     gen_entries = defaultdict(dict)
@@ -1461,26 +1262,24 @@ def progress_plot(
     fig, (ax, ax1) = plt.subplots(nrows=2, sharex=True, figsize=(8, 5))
 
     max_fitness = 0
+    chromosomes_seen = set()
     for i, (seed, generations) in enumerate(seeded_generations.items()):
         fitnesses = [
             generation.calculate_fitness_values() for generation in generations
         ]
         max_fitness = max((max_fitness, max([max(i) for i in fitnesses])))
 
-        ax.plot(
-            [max(i) for i in fitnesses],
-            label=f"{seed}",
-            lw=2,
-            c=seed_cs[seed],
-            marker="o",
-            markersize=8,
-            markeredgecolor="w",
-        )
-        ax.plot(
-            [np.mean(i) for i in fitnesses], lw=2, ls="--", c=seed_cs[seed]
-        )
+        addeds = []
+        for generation in generations:
+            seen_length = len(chromosomes_seen)
+            for c in generation.select_all():
+                chromosomes_seen.add(c.get_string())
 
-        ax1.plot(
+            added = len(chromosomes_seen) - seen_length
+
+            addeds.append(added)
+
+        ax.plot(
             [max(i) for i in fitnesses],
             label=f"{seed}",
             lw=2,
@@ -1490,22 +1289,25 @@ def progress_plot(
             markeredgecolor="w",
         )
         ax1.plot(
-            [np.mean(i) for i in fitnesses],
+            addeds,
             lw=2,
-            ls="--",
             c=seed_cs[seed],
+            marker="o",
+            markersize=8,
+            markeredgecolor="w",
         )
 
     ax.tick_params(axis="both", which="major", labelsize=16)
     ax.set_ylabel("fitness", fontsize=16)
-    ax.set_ylim(0, 1)
     ax.legend(ncols=2, fontsize=16)
+    ax.set_yscale("log")
+    ax.axhspan(0.1, 1.0, fc="tab:gray", alpha=0.2, zorder=-2)
+    ax.axhline(y=0.1, c="k", ls="--", zorder=-2)
+    ax.set_ylim(1e-5, 1)
 
     ax1.tick_params(axis="both", which="major", labelsize=16)
     ax1.set_xlabel("generation", fontsize=16)
-    ax1.set_ylabel("fitness", fontsize=16)
-    if max_fitness > 1e-10:  # noqa: PLR2004
-        ax1.set_ylim(1e-10, 1)
+    ax1.set_ylabel("num. added", fontsize=16)
     ax1.set_yscale("log")
 
     fig.tight_layout()
@@ -1598,6 +1400,221 @@ def define_pairs(
     return pairs
 
 
+def run_genetic_algorithm(  # noqa: PLR0913, PLR0915
+    seed: int,
+    chromo_it: cgx.systems_optimisation.ChromosomeGenerator,
+    fitness_calculator: cgx.systems_optimisation.FitnessCalculator,
+    structure_calculator: cgx.systems_optimisation.StructureCalculator,
+    scan_config: dict,
+    current_population: cgx.systems_optimisation.Generation | None,
+    database: cgx.utilities.AtomliteDatabase,
+    neighbour_opt: bool,
+) -> list[cgx.systems_optimisation.Generation]:
+    """A helper function for running each GA."""
+    generator = np.random.default_rng(seed)
+
+    if current_population is None:
+        initial_population = chromo_it.select_random_population(
+            generator,
+            size=scan_config["selection_size"],
+        )
+
+    else:
+        initial_population = current_population
+
+    # Yield this.
+    generations = []
+    generation = cgx.systems_optimisation.Generation(
+        chromosomes=initial_population,
+        fitness_calculator=fitness_calculator,
+        structure_calculator=structure_calculator,
+        num_processes=scan_config["num_processes"],
+    )
+
+    generation.run_structures()
+    _ = generation.calculate_fitness_values(verbose=True)
+    generations.append(generation)
+
+    # Add generational information to the database.
+    add_generation_information(
+        database=database,
+        generation=generation,
+        seed=seed,
+        generation_id=0,
+    )
+    best_chromosome = generation.select_best(selection_size=1)[0]
+    count_unchanged = 0
+    previous_best = (
+        f"{best_chromosome.prefix}"
+        f"_{best_chromosome.get_topology_information()[0]}_"
+        f"b{best_chromosome.get_building_block_configurations()[0].idx}"
+    )
+
+    for generation_id in range(1, scan_config["num_generations"] + 1):
+        logger.info(
+            "\n=============================================\n"
+            "doing generation %s of seed %s\n"
+            "=============================================\n",
+            generation_id,
+            seed,
+        )
+        logger.info("initial size is %s.", generation.get_generation_size())
+
+        chromosome_list = {
+            (
+                f"{chromosome.prefix}"
+                f"_{chromosome.get_topology_information()[0]}"
+                f"_b{chromosome.get_building_block_configurations()[0].idx}"
+            ): chromosome
+            for chromosome in generation.chromosomes
+        }
+        if neighbour_opt:
+            merged_chromosomes: list[cgx.systems_optimisation.Chromosome] = []
+            merged_chromosomes.extend(
+                chromo_it.get_population_neighbours(
+                    chromosomes=chromosome_list,
+                    selection="all",
+                    gene_range=chromo_it.get_bc_ids(),
+                )
+            )
+            merged_chromosomes.extend(generation.select_all())
+
+        else:
+            if count_unchanged == scan_config["count_to_spam"]:
+                count_unchanged = 0
+                logging.info("doing 2x mutations.")
+                num_mutate = scan_config["mutations"] * 2
+            else:
+                logging.info("doing mutations.")
+                num_mutate = scan_config["mutations"] * 1
+
+            merged_chromosomes: list[cgx.systems_optimisation.Chromosome] = []
+            merged_chromosomes.extend(
+                chromo_it.mutate_population(
+                    chromosomes=chromosome_list,
+                    generator=generator,
+                    gene_range=chromo_it.get_bc_ids(),
+                    selection="random",
+                    num_to_select=num_mutate,
+                    database=database,
+                )
+            )
+            merged_chromosomes.extend(
+                chromo_it.mutate_population(
+                    chromosomes=chromosome_list,
+                    generator=generator,
+                    gene_range=chromo_it.get_topo_ids(),
+                    selection="random",
+                    num_to_select=num_mutate,
+                    database=database,
+                )
+            )
+            merged_chromosomes.extend(
+                chromo_it.mutate_population(
+                    chromosomes=chromosome_list,
+                    generator=generator,
+                    gene_range=chromo_it.get_bc_ids(),
+                    selection="roulette",
+                    num_to_select=num_mutate,
+                    database=database,
+                )
+            )
+            merged_chromosomes.extend(
+                chromo_it.mutate_population(
+                    chromosomes=chromosome_list,
+                    generator=generator,
+                    gene_range=chromo_it.get_topo_ids(),
+                    selection="roulette",
+                    num_to_select=num_mutate,
+                    database=database,
+                )
+            )
+
+            merged_chromosomes.extend(
+                chromo_it.crossover_population(
+                    chromosomes=chromosome_list,
+                    generator=generator,
+                    selection="random",
+                    num_to_select=num_mutate,
+                    database=database,
+                )
+            )
+
+            merged_chromosomes.extend(
+                chromo_it.crossover_population(
+                    chromosomes=chromosome_list,
+                    generator=generator,
+                    selection="roulette",
+                    num_to_select=num_mutate,
+                    database=database,
+                )
+            )
+
+            # Add the best from previous gen to this one.
+            merged_chromosomes.extend(
+                generation.select_best(selection_size=num_mutate)
+            )
+
+        generation = cgx.systems_optimisation.Generation(
+            chromosomes=chromo_it.dedupe_population(merged_chromosomes),
+            fitness_calculator=fitness_calculator,
+            structure_calculator=structure_calculator,
+            num_processes=scan_config["num_processes"],
+        )
+        logger.info("new size is %s.", generation.get_generation_size())
+
+        # Build, optimise and analyse each structure.
+        generation.run_structures()
+        _ = generation.calculate_fitness_values()
+
+        # Add generational information.
+        add_generation_information(
+            database=database,
+            generation=generation,
+            seed=seed,
+            generation_id=generation_id,
+        )
+
+        # Add final state to generations.
+        generations.append(generation)
+        # Select the best of the generation for the next
+        # generation.
+        best = generation.select_best(
+            selection_size=scan_config["selection_size"]
+        )
+        generation = cgx.systems_optimisation.Generation(
+            chromosomes=chromo_it.dedupe_population(best),
+            fitness_calculator=fitness_calculator,
+            structure_calculator=structure_calculator,
+            num_processes=scan_config["num_processes"],
+        )
+
+        # Output best structures as images.
+        best_chromosome = generation.select_best(selection_size=1)[0]
+        best_name = (
+            f"{best_chromosome.prefix}_"
+            f"{best_chromosome.get_topology_information()[0]}_"
+            f"b{best_chromosome.get_building_block_configurations()[0].idx}"
+        )
+        if best_name != previous_best:
+            count_unchanged = 0
+            previous_best = best_name
+
+        else:
+            count_unchanged += 1
+
+        logging.info(
+            "decreased down to final size of %s with top "
+            "scorer: %s (seed: %s)",
+            generation.get_generation_size(),
+            best_name,
+            seed,
+        )
+
+    logger.info("top scorer is %s (seed: %s)", best_name, seed)
+    return generations
+
+
 def main() -> None:  # noqa: C901, PLR0912, PLR0915
     """Run case study studying PW heteroleptic systems."""
     run = _parse_args().run
@@ -1669,24 +1686,6 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
         "a": ("nb", 10.0, 1.0),
         "b": ("nb", 10.0, 1.0),
         "c": ("nb", 10.0, 1.0),
-    }
-
-    short_scan_config = {
-        "seeds": [4, 12689, 18, 999],
-        "count_to_spam": 2,
-        "mutations": 2,
-        "num_generations": 10,
-        "selection_size": 10,
-        "num_processes": 1,
-    }
-
-    long_scan_config = {
-        "seeds": [142],
-        "count_to_spam": 5,
-        "mutations": 10,
-        "num_generations": 20,
-        "selection_size": 20,
-        "num_processes": 1,
     }
 
     if run:
@@ -1780,6 +1779,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
                 for tidx, tc in all_topology_codes:
                     if tc.contains_parallels():
                         continue
+
                     topology_codes.append((tidx, tc))
 
                 logging.info(
@@ -1788,7 +1788,11 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
                     len(all_topology_codes),
                 )
                 if len(topology_codes) != len(all_topology_codes):
-                    raise RuntimeError
+                    msg = (
+                        "should be the same number of codes because no para "
+                        "in planar"
+                    )
+                    raise RuntimeError(msg)
 
                 possible_bbdicts = iterator.get_configurations()
                 logging.info(
@@ -1840,654 +1844,169 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
                     )
                 )
 
-                timing_file = (
-                    data_dir / f"np_{short_scan_config['num_processes']}.txt"
-                )
-                seeded_generations = {}
-                for seed in short_scan_config["seeds"]:
-                    seeded_generations[seed] = []
-                    generator = np.random.default_rng(seed)
+                seeded_generations: dict[
+                    int, list[cgx.systems_optimisation.Generation]
+                ] = {}
 
-                    initial_population = chromo_it.select_random_population(
-                        generator,
-                        size=short_scan_config["selection_size"],
-                    )
-
-                    # Yield this.
-                    generations = []
-                    generation = cgx.systems_optimisation.Generation(
-                        chromosomes=initial_population,
+                short_scan_config = {
+                    "seeds": [809, 26, 8, 872396, 22, 3536],
+                    "count_to_spam": 2,
+                    "mutations": 2,
+                    "num_generations": 10,
+                    "selection_size": 10,
+                    "num_processes": 1,
+                }
+                for seed in short_scan_config["seeds"]:  # type:ignore[attr-defined]
+                    seeded_generations[seed] = run_genetic_algorithm(
+                        seed=seed,
+                        chromo_it=chromo_it,
                         fitness_calculator=fitness_calculator,
                         structure_calculator=structure_calculator,
-                        num_processes=short_scan_config["num_processes"],
+                        scan_config=short_scan_config,
+                        database=cgx.utilities.AtomliteDatabase(database_path),
+                        current_population=None,
+                        neighbour_opt=False,
                     )
-
-                    generation.run_structures()
-                    _ = generation.calculate_fitness_values(verbose=True)
-                    generations.append(generation)
-                    seeded_generations[seed].append(generation)
-
-                    # Add generational information.
-                    add_generation_information(
-                        database_path=database_path,
-                        generation=generation,
-                        seed=seed,
-                        generation_id=0,
+                    progress_plot(
+                        seeded_generations=seeded_generations,
+                        output=figure_dir / f"fp_{pair}_{stoichstring}.png",
                     )
-                    best_chromosome = generation.select_best(selection_size=1)[
-                        0
-                    ]
-
-                    count_unchanged = 0
-                    previous_best = (
-                        f"{best_chromosome.prefix}"
-                        f"_{best_chromosome.get_topology_information()[0]}_"
-                        f"b{best_chromosome.get_building_block_configurations()[0].idx}"
-                    )
-                    for generation_id in range(
-                        1, short_scan_config["num_generations"] + 1
-                    ):
-                        logging.info(
-                            "doing generation %s of seed %s of size %s",
-                            generation_id,
-                            seed,
-                            generation.get_generation_size(),
-                        )
-
-                        if (
-                            count_unchanged
-                            == short_scan_config["count_to_spam"]
-                        ):
-                            count_unchanged = 0
-                            logging.info("doing 2x mutations.")
-                            num_mutate = short_scan_config["mutations"] * 2
-                        else:
-                            logging.info("doing mutations.")
-                            num_mutate = short_scan_config["mutations"] * 1
-
-                        merged_chromosomes = []
-                        chromosome_list = {
-                            (
-                                f"{chromosome.prefix}"
-                                f"_{chromosome.get_topology_information()[0]}"
-                                f"_b{chromosome.get_building_block_configurations()[0].idx}"
-                            ): chromosome
-                            for chromosome in generation.chromosomes
-                        }
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_topo_ids(),
-                                selection="random",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_bc_ids(),
-                                selection="random",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-
-                        merged_chromosomes.extend(
-                            chromo_it.crossover_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                selection="random",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_topo_ids(),
-                                selection="roulette",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_bc_ids(),
-                                selection="roulette",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-                        merged_chromosomes.extend(
-                            chromo_it.crossover_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                selection="roulette",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-
-                        # Add the best 5 to the new generation.
-                        merged_chromosomes.extend(
-                            generation.select_best(selection_size=num_mutate)
-                        )
-
-                        generation = cgx.systems_optimisation.Generation(
-                            chromosomes=chromo_it.dedupe_population(
-                                merged_chromosomes
-                            ),
-                            fitness_calculator=fitness_calculator,
-                            structure_calculator=structure_calculator,
-                            num_processes=short_scan_config["num_processes"],
-                        )
-                        logging.info(
-                            "new size is %s.", generation.get_generation_size()
-                        )
-
-                        # Build, optimise and analyse each structure.
-                        st = time.time()
-                        generation.run_structures()
-                        str_time = time.time() - st
-                        st = time.time()
-                        _ = generation.calculate_fitness_values(verbose=True)
-                        fit_time = time.time() - st
-                        with timing_file.open("a") as f:
-                            f.write(f"{str_time},{fit_time}\n")
-
-                        # Add generational information.
-                        add_generation_information(
-                            database_path=database_path,
-                            generation=generation,
-                            seed=seed,
-                            generation_id=generation_id,
-                        )
-
-                        # Add final state to generations.
-                        generations.append(generation)
-                        seeded_generations[seed].append(generation)
-
-                        # Select the best of the generation for the next
-                        # generation.
-                        best = generation.select_best(
-                            selection_size=short_scan_config["selection_size"]
-                        )
-                        generation = cgx.systems_optimisation.Generation(
-                            chromosomes=chromo_it.dedupe_population(best),
-                            fitness_calculator=fitness_calculator,
-                            structure_calculator=structure_calculator,
-                            num_processes=short_scan_config["num_processes"],
-                        )
-
-                        progress_plot(
-                            seeded_generations=seeded_generations,
-                            output=figure_dir
-                            / f"fp_{pair}_{stoichstring}.png",
-                        )
-
-                        # Output best structures as images.
-                        best_chromosome = generation.select_best(
-                            selection_size=1
-                        )[0]
-
-                        best_name = (
-                            f"{best_chromosome.prefix}"
-                            f"_{best_chromosome.get_topology_information()[0]}_"
-                            f"b{best_chromosome.get_building_block_configurations()[0].idx}"
-                        )
-                        if best_name != previous_best:
-                            count_unchanged = 0
-                            previous_best = best_name
-                        else:
-                            count_unchanged += 1
-
-                        logging.info(
-                            "decreased down to final size of %s with top "
-                            "scorer: %s (seed: %s)",
-                            generation.get_generation_size(),
-                            best_name,
-                            seed,
-                        )
-
-                # Report.
-                found = set()
-                for generation in generations:
-                    for chromo in generation.chromosomes:
-                        found.add(chromo.name)
-
-                logging.info(
-                    "%s chromosomes found in EA (of %s)",
-                    len(found),
-                    chromo_it.get_num_chromosomes(),
-                )
 
                 # Run longer GA from elites.
-                chromosomes = []
-                for generations in seeded_generations.values():
-                    for generation in generations:
-                        chromosomes.extend(generation.chromosomes)
-
-                elite_population = cgx.systems_optimisation.Generation(
-                    chromosomes=chromo_it.dedupe_population(chromosomes),
-                    fitness_calculator=fitness_calculator,
-                    structure_calculator=structure_calculator,
-                    num_processes=long_scan_config["num_processes"],
-                )
-
-                timing_file = (
-                    data_dir / f"np_{long_scan_config['num_processes']}.txt"
-                )
-                for seed in long_scan_config["seeds"]:
-                    seeded_generations[seed] = []
-                    generator = np.random.default_rng(seed)
-
-                    initial_population = elite_population.select_elite(
-                        proportion_threshold=0.25
+                long_scan_config = {
+                    "seeds": [7354],
+                    "count_to_spam": 5,
+                    "mutations": 20,
+                    "num_generations": 20,
+                    "selection_size": 100,
+                    "num_processes": 1,
+                }
+                proportion_threshold = 0.25
+                for seed in long_scan_config["seeds"]:  # type:ignore[attr-defined]
+                    chromosomes = []
+                    for generations in seeded_generations.values():
+                        for generation in generations:
+                            chromosomes.extend(generation.chromosomes)
+                    current_population = cgx.systems_optimisation.Generation(
+                        chromosomes=chromo_it.dedupe_population(chromosomes),
+                        fitness_calculator=fitness_calculator,
+                        structure_calculator=structure_calculator,
+                        num_processes=1,
                     )
-
+                    elite_population = current_population.select_elite(
+                        proportion_threshold=proportion_threshold
+                    )
                     logging.info(
                         "selected elite with f>%s",
                         round(
-                            elite_population.calculate_elite_fitness(
-                                proportion_threshold=0.25
+                            current_population.calculate_elite_fitness(
+                                proportion_threshold=proportion_threshold
                             ),
                             5,
                         ),
                     )
 
-                    # Yield this.
-                    generations = []
-                    generation = cgx.systems_optimisation.Generation(
-                        chromosomes=initial_population,
+                    seeded_generations[seed] = run_genetic_algorithm(
+                        seed=seed,
+                        chromo_it=chromo_it,
+                        fitness_calculator=fitness_calculator,
+                        structure_calculator=structure_calculator,
+                        scan_config=long_scan_config,
+                        database=cgx.utilities.AtomliteDatabase(database_path),
+                        current_population=elite_population,
+                        neighbour_opt=False,
+                    )
+                    progress_plot(
+                        seeded_generations=seeded_generations,
+                        output=figure_dir / f"fp_{pair}_{stoichstring}.png",
+                    )
+
+                # Run neighbour scan over top candidates.
+                n_scan_config = {
+                    "seeds": [987091],
+                    "num_processes": 1,
+                    "count_to_spam": 5,
+                    "mutations": 20,
+                    "num_generations": 20,
+                    "selection_size": 1000,
+                }
+                proportion_threshold = 0.1
+                for seed in n_scan_config["seeds"]:
+                    chromosomes = []
+                    for generations in seeded_generations.values():
+                        for generation in generations:
+                            chromosomes.extend(generation.chromosomes)
+                    current_population = cgx.systems_optimisation.Generation(
+                        chromosomes=chromo_it.dedupe_population(chromosomes),
                         fitness_calculator=fitness_calculator,
                         structure_calculator=structure_calculator,
                         num_processes=long_scan_config["num_processes"],
                     )
-
-                    generation.run_structures()
-                    _ = generation.calculate_fitness_values(verbose=True)
-                    generations.append(generation)
-                    seeded_generations[seed].append(generation)
-
-                    # Add generational information.
-                    add_generation_information(
-                        database_path=database_path,
-                        generation=generation,
-                        seed=seed,
-                        generation_id=0,
+                    elite_population = current_population.select_elite(
+                        proportion_threshold=proportion_threshold
                     )
-                    best_chromosome = generation.select_best(selection_size=1)[
-                        0
-                    ]
-
-                    count_unchanged = 0
-                    previous_best = (
-                        f"{best_chromosome.prefix}"
-                        f"_{best_chromosome.get_topology_information()[0]}_"
-                        f"b{best_chromosome.get_building_block_configurations()[0].idx}"
-                    )
-                    for generation_id in range(
-                        1, long_scan_config["num_generations"] + 1
-                    ):
-                        logging.info(
-                            "doing generation %s of seed %s with size %s",
-                            generation_id,
-                            seed,
-                            generation.get_generation_size(),
-                        )
-
-                        if (
-                            count_unchanged
-                            == long_scan_config["count_to_spam"]
-                        ):
-                            count_unchanged = 0
-                            logging.info("doing 2x mutations.")
-                            num_mutate = long_scan_config["mutations"] * 2
-                        else:
-                            logging.info("doing mutations.")
-                            num_mutate = long_scan_config["mutations"] * 1
-
-                        merged_chromosomes = []
-                        chromosome_list = {
-                            (
-                                f"{chromosome.prefix}"
-                                f"_{chromosome.get_topology_information()[0]}"
-                                f"_b{chromosome.get_building_block_configurations()[0].idx}"
-                            ): chromosome
-                            for chromosome in generation.chromosomes
-                        }
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_topo_ids(),
-                                selection="random",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_bc_ids(),
-                                selection="random",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-                        merged_chromosomes.extend(
-                            chromo_it.crossover_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                selection="random",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_topo_ids(),
-                                selection="roulette",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-                        merged_chromosomes.extend(
-                            chromo_it.mutate_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                gene_range=chromo_it.get_bc_ids(),
-                                selection="roulette",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-                        merged_chromosomes.extend(
-                            chromo_it.crossover_population(
-                                chromosomes=chromosome_list,
-                                generator=generator,
-                                selection="roulette",
-                                num_to_select=num_mutate,
-                                database=cgx.utilities.AtomliteDatabase(
-                                    database_path
-                                ),
-                            )
-                        )
-
-                        # Add the best 5 to the new generation.
-                        merged_chromosomes.extend(generation.select_all())
-
-                        generation = cgx.systems_optimisation.Generation(
-                            chromosomes=chromo_it.dedupe_population(
-                                merged_chromosomes
+                    logging.info(
+                        "selected elite with f>%s",
+                        round(
+                            current_population.calculate_elite_fitness(
+                                proportion_threshold=proportion_threshold
                             ),
-                            fitness_calculator=fitness_calculator,
-                            structure_calculator=structure_calculator,
-                            num_processes=long_scan_config["num_processes"],
-                        )
-                        logging.info(
-                            "new size is %s.", generation.get_generation_size()
-                        )
-
-                        # Build, optimise and analyse each structure.
-                        st = time.time()
-                        generation.run_structures()
-                        str_time = time.time() - st
-                        st = time.time()
-                        _ = generation.calculate_fitness_values(verbose=True)
-                        fit_time = time.time() - st
-                        with timing_file.open("a") as f:
-                            f.write(f"{str_time},{fit_time}\n")
-
-                        # Add generational information.
-                        add_generation_information(
-                            database_path=database_path,
-                            generation=generation,
-                            seed=seed,
-                            generation_id=generation_id,
-                        )
-
-                        # Add final state to generations.
-                        generations.append(generation)
-                        seeded_generations[seed].append(generation)
-
-                        # Select the best of the generation for the next
-                        # generation.
-                        best = generation.select_best(
-                            selection_size=long_scan_config["selection_size"]
-                        )
-                        generation = cgx.systems_optimisation.Generation(
-                            chromosomes=chromo_it.dedupe_population(best),
-                            fitness_calculator=fitness_calculator,
-                            structure_calculator=structure_calculator,
-                            num_processes=long_scan_config["num_processes"],
-                        )
-
-                        progress_plot(
-                            seeded_generations=seeded_generations,
-                            output=figure_dir
-                            / f"fp_{pair}_{stoichstring}.png",
-                        )
-
-                        # Output best structures as images.
-                        best_chromosome = generation.select_best(
-                            selection_size=1
-                        )[0]
-
-                        best_name = (
-                            f"{best_chromosome.prefix}"
-                            f"_{best_chromosome.get_topology_information()[0]}_"
-                            f"b{best_chromosome.get_building_block_configurations()[0].idx}"
-                        )
-                        if best_name != previous_best:
-                            count_unchanged = 0
-                            previous_best = best_name
-                        else:
-                            count_unchanged += 1
-
-                        logging.info(
-                            "decreased down to final size of %s with top "
-                            "scorer: %s (seed: %s)",
-                            generation.get_generation_size(),
-                            best_name,
-                            seed,
-                        )
-
-                # Run neighbour scan over top candidates.
-                chromosomes = []
-                for generations in seeded_generations.values():
-                    for generation in generations:
-                        chromosomes.extend(generation.chromosomes)
-
-                elite_population = cgx.systems_optimisation.Generation(
-                    chromosomes=chromo_it.dedupe_population(chromosomes),
-                    fitness_calculator=fitness_calculator,
-                    structure_calculator=structure_calculator,
-                    num_processes=long_scan_config["num_processes"],
-                )
-
-                timing_file = (
-                    data_dir / f"np_{long_scan_config['num_processes']}.txt"
-                )
-                n_scan_config = {
-                    "seeds": [6582],
-                    "num_processes": 1,
-                    "num_generations": 20,
-                    "selection_size": 200,
-                }
-                for seed in n_scan_config["seeds"]:
-                    seeded_generations[seed] = []
-
-                    initial_population = elite_population.select_elite(
-                        proportion_threshold=0.10
+                            5,
+                        ),
                     )
-                    if len(initial_population) == 0:
-                        initial_population = elite_population.select_elite(
-                            proportion_threshold=0.50
-                        )
 
-                    # Yield this.
-                    generations = []
-                    generation = cgx.systems_optimisation.Generation(
-                        chromosomes=initial_population,
+                    seeded_generations[seed] = run_genetic_algorithm(
+                        seed=seed,
+                        chromo_it=chromo_it,
                         fitness_calculator=fitness_calculator,
                         structure_calculator=structure_calculator,
-                        num_processes=n_scan_config["num_processes"],
+                        scan_config=n_scan_config,
+                        database=cgx.utilities.AtomliteDatabase(database_path),
+                        current_population=elite_population,
+                        neighbour_opt=True,
+                    )
+                    progress_plot(
+                        seeded_generations=seeded_generations,
+                        output=figure_dir / f"fp_{pair}_{stoichstring}.png",
                     )
 
-                    generation.run_structures()
-                    _ = generation.calculate_fitness_values(verbose=True)
-                    generations.append(generation)
-                    seeded_generations[seed].append(generation)
+    plot_energies(
+        database_path=database_path,
+        figure_dir=figure_dir,
+        filename="cu18_2.png",
+    )
+    make_opt_plot(
+        database_path=database_path,
+        figure_dir=figure_dir,
+        filename="cu18_5.png",
+    )
+    make_summary_plot(
+        database_path=database_path,
+        figure_dir=figure_dir,
+        filename="cu18_3.png",
+        width_height=(16, 5),
+    )
+    make_summary_plot2(
+        database_path=database_path,
+        figure_dir=figure_dir,
+        filename="cu18_4.png",
+    )
+    plot_skew_energy(
+        database_path=database_path,
+        figure_dir=figure_dir,
+        filename="cu18_6.png",
+    )
 
-                    # Add generational information.
-                    add_generation_information(
-                        database_path=database_path,
-                        generation=generation,
-                        seed=seed,
-                        generation_id=0,
-                    )
-
-                    for generation_id in range(
-                        1, n_scan_config["num_generations"] + 1
-                    ):
-                        logging.info(
-                            "doing generation %s of seed %s of size %s",
-                            generation_id,
-                            seed,
-                            generation.get_generation_size(),
-                        )
-
-                        merged_chromosomes = []
-                        merged_chromosomes.extend(
-                            chromo_it.get_population_neighbours(
-                                chromosomes={
-                                    (
-                                        f"{chromosome.prefix}"
-                                        f"_{chromosome.get_topology_information()[0]}"
-                                        f"_b{chromosome.get_building_block_configurations()[0].idx}"
-                                    ): chromosome
-                                    for chromosome in generation.chromosomes
-                                },
-                                selection="all",
-                                gene_range=chromo_it.get_bc_ids(),
-                            )
-                        )
-
-                        # Add the best 5 to the new generation.
-                        merged_chromosomes.extend(generation.select_all())
-
-                        generation = cgx.systems_optimisation.Generation(
-                            chromosomes=chromo_it.dedupe_population(
-                                merged_chromosomes
-                            ),
-                            fitness_calculator=fitness_calculator,
-                            structure_calculator=structure_calculator,
-                            num_processes=n_scan_config["num_processes"],
-                        )
-                        logging.info(
-                            "new size is %s.", generation.get_generation_size()
-                        )
-
-                        # Build, optimise and analyse each structure.
-                        st = time.time()
-                        generation.run_structures()
-                        str_time = time.time() - st
-                        st = time.time()
-                        _ = generation.calculate_fitness_values(verbose=True)
-                        fit_time = time.time() - st
-                        with timing_file.open("a") as f:
-                            f.write(f"{str_time},{fit_time}\n")
-
-                        # Add generational information.
-                        add_generation_information(
-                            database_path=database_path,
-                            generation=generation,
-                            seed=seed,
-                            generation_id=generation_id,
-                        )
-
-                        # Add final state to generations.
-                        generations.append(generation)
-                        seeded_generations[seed].append(generation)
-
-                        # Select the best of the generation for the next
-                        # generation.
-                        best = generation.select_best(
-                            selection_size=n_scan_config["selection_size"]
-                        )
-                        generation = cgx.systems_optimisation.Generation(
-                            chromosomes=chromo_it.dedupe_population(best),
-                            fitness_calculator=fitness_calculator,
-                            structure_calculator=structure_calculator,
-                            num_processes=n_scan_config["num_processes"],
-                        )
-
-                        progress_plot(
-                            seeded_generations=seeded_generations,
-                            output=figure_dir
-                            / f"fp_{pair}_{stoichstring}.png",
-                        )
-
-                        # Output best structures as images.
-                        best_chromosome = generation.select_best(
-                            selection_size=1
-                        )[0]
-
-                        best_name = (
-                            f"{best_chromosome.prefix}"
-                            f"_{best_chromosome.get_topology_information()[0]}_"
-                            f"b{best_chromosome.get_building_block_configurations()[0].idx}"
-                        )
-
-                        logging.info(
-                            "decreased down to final size of %s with top "
-                            "scorer: %s (seed: %s)",
-                            generation.get_generation_size(),
-                            best_name,
-                            seed,
-                        )
-
+    pair_figure_dir = figure_dir / "pair_plots"
+    pair_figure_dir.mkdir(exist_ok=True)
     for pair in pairs:
         plot_energies_main(
             database_path=database_path,
-            figure_dir=figure_dir,
+            figure_dir=pair_figure_dir,
             filename=f"cu18_2m_{pair}.png",
             chosen_pair=pair,
         )
+        raise SystemExit
 
         for stoichiometry_l_s_m in stoichiometries_l_s_m:
             stoichstring = "-".join([str(i) for i in stoichiometry_l_s_m])
@@ -2495,68 +2014,35 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
             plot_elite_graphs(
                 database_path=database_path,
                 stoichstring=stoichstring,
-                figure_dir=figure_dir,
+                figure_dir=pair_figure_dir,
                 filename=f"cu18_12_{stoichstring}_{pair}.png",
                 chosen_pair=pair,
             )
-
+            raise SystemExit
             plot_counters(
                 database_path=database_path,
                 stoichstring=stoichstring,
-                figure_dir=figure_dir,
+                figure_dir=pair_figure_dir,
                 filename=f"cu18_1_{stoichstring}_{pair}.png",
                 chosen_pair=pair,
             )
-            plot_vs_parallels(
-                database_path=database_path,
-                stoichstring=stoichstring,
-                figure_dir=figure_dir,
-                filename=f"cu18_9_{stoichstring}_{pair}.png",
-                chosen_pair=pair,
-            )
-
+            raise SystemExit
             plot_idx_completion(
                 database_path=database_path,
                 stoichstring=stoichstring,
-                figure_dir=figure_dir,
+                figure_dir=pair_figure_dir,
                 filename=f"cu18_10_{stoichstring}_{pair}.png",
                 chosen_pair=pair,
             )
+            raise SystemExit
             plot_energy_by_seed(
                 database_path=database_path,
                 stoichstring=stoichstring,
-                figure_dir=figure_dir,
+                figure_dir=pair_figure_dir,
                 filename=f"cu18_6_{stoichstring}_{pair}.png",
                 chosen_pair=pair,
             )
-
-    plot_energies(
-        database_path=database_path,
-        figure_dir=figure_dir,
-        filename="cu18_2.png",
-    )
-
-    make_opt_plot(
-        database_path=database_path,
-        figure_dir=figure_dir,
-        filename="cu18_5.png",
-    )
-
-    make_summary_plot2(
-        database_path=database_path,
-        figure_dir=figure_dir,
-        filename="cu18_4.png",
-        pairs=tuple((i, None) for i in pairs_to_predict),
-        structure_dir=structure_dir,
-    )
-    make_summary_plot(
-        database_path=database_path,
-        figure_dir=figure_dir,
-        filename="cu18_3.png",
-        pairs=tuple((i, None) for i in pairs_to_predict),
-        width_height=(16, 5),
-    )
-    plot_timings(figure_dir, data_dir)
+            raise SystemExit
 
 
 if __name__ == "__main__":

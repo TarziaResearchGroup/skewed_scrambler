@@ -1,12 +1,10 @@
 """Script to generate and optimise CG models."""
 
 import os
-import pathlib
 
 # A fix for something with threads.
 os.environ["OMP_NUM_THREADS"] = "6"
 import cgexplore as cgx
-import stko
 
 cbead_d = cgx.molecular.CgBead(
     element_string="Ag",
@@ -34,41 +32,6 @@ tetra_bead = cgx.molecular.CgBead(
     bead_type="m",
     coordination=4,
 )
-
-
-def analyse_cage(
-    database_path: pathlib.Path,
-    name: str,
-    forcefield: cgx.forcefields.ForceField,
-    iterator: cgx.scram.SkewedTopologyIterator,
-    topology_code: cgx.scram.TopologyCode,
-) -> None:
-    """Analyse toy model cage."""
-    database = cgx.utilities.AtomliteDatabase(database_path)
-    properties = database.get_entry(key=name).properties
-    if "num_components" not in properties:
-        num_components = len(
-            stko.Network.init_from_molecule(
-                database.get_molecule(key=name)
-            ).get_connected_components()
-        )
-
-        database.add_properties(
-            key=name,
-            property_dict={
-                "forcefield_dict": forcefield.get_forcefield_dictionary(),
-                "energy_per_bb": cgx.utilities.get_energy_per_bb(
-                    energy_decomposition=properties["energy_decomposition"],
-                    number_building_blocks=iterator.get_num_building_blocks(),
-                ),
-                "ligand": name.split("_")[0],
-                "num_components": num_components,
-                "multiplier": name.split("_")[1],
-                "topology_code_vmap": tuple(
-                    (int(i[0]), int(i[1])) for i in topology_code.vertex_map
-                ),
-            },
-        )
 
 
 def get_validation_forcefield(

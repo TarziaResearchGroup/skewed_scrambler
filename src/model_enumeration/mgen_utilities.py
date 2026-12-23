@@ -31,6 +31,446 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+class OrcaCalculation:
+    """Run orca calculations."""
+
+    def __init__(
+        self,
+        orca_path: pathlib.Path,
+        output_dir: pathlib.Path,
+        input_file_string: str,
+        prefix: str,
+        ntasks: int,
+    ) -> None:
+        """Initialise calculator."""
+        self._orca_path = orca_path
+        self._output_dir = output_dir
+        self._input_file_string = input_file_string
+        self._prefix = prefix
+        self._ntasks = ntasks
+
+    def write_slurm_script(self) -> str:
+        """Write slurm submit script."""
+        return (
+            "#!/bin/sh\n"
+            "#SBATCH --time=02:00:00\n"
+            f"#SBATCH --ntasks={self._ntasks}\n"
+            "#SBATCH --nodes=1\n"
+            "#SBATCH --qos=bbdefault\n"
+            "#SBATCH --account=tarziaa-pythonteach\n"
+            f"#SBATCH --job-name={self._prefix}\n"
+            "#SBATCH --mem-per-cpu=4G\n\n\n"
+            "set -e\n"
+            "\n"
+            "module purge\n"
+            "module load bear-apps/2023a\n"
+            "module load ORCA/6.1.0-gompi-2023a\n"
+            "\n"
+            "${EBROOTORCA}/bin/orca "
+            f"{self._prefix}.inp\n"
+            "\n"
+            "exit\n"
+        )
+
+    def write_files(self, molecule: stk.Molecule) -> None:
+        """Optimize a molecule with ORCA."""
+        output_dir = self._output_dir.resolve()
+
+        if output_dir.exists():
+            return
+
+        output_dir.mkdir(parents=True)
+        init_dir = pathlib.Path.cwd()
+        os.chdir(output_dir)
+
+        try:
+            # Save molecule to file.
+            molecule.write("input.mol")
+
+            # Write the .inp.
+            inp_file = pathlib.Path(f"{self._prefix}.inp")
+            with inp_file.open("w") as f:
+                f.write(self._input_file_string)
+
+            # Write the slurm script.
+            submit_script = pathlib.Path(f"{self._prefix}.bash")
+            with submit_script.open("w") as f:
+                f.write(self.write_slurm_script())
+
+        finally:
+            os.chdir(init_dir)
+
+        return
+
+    def run_spe(self, molecule: stk.Molecule) -> None:
+        """Optimize a molecule with ORCA."""
+        output_dir = self._output_dir.resolve()
+
+        if output_dir.exists():
+            shutil.rmtree(output_dir)
+
+        output_dir.mkdir(parents=True)
+        init_dir = pathlib.Path.cwd()
+        os.chdir(output_dir)
+
+        try:
+            # Save molecule to file.
+            molecule.write("input.mol")
+
+            # Write the .inp.
+            inp_file = pathlib.Path(f"{self._prefix}.inp")
+            with inp_file.open("w") as f:
+                f.write(self._input_file_string)
+
+            # Write the slurm script.
+            submit_script = pathlib.Path(f"{self._prefix}.bash")
+            with submit_script.open("w") as f:
+                f.write(self.write_slurm_script())
+
+            # Run.
+            output_file = pathlib.Path(f"{self._prefix}.out")
+            err_file = pathlib.Path(f"{self._prefix}.err")
+            cmd = [self._orca_path, inp_file]
+            with output_file.open("w") as f_out, err_file.open("w") as f_err:
+                _ = sp.run(  # noqa: S603
+                    cmd,
+                    check=False,
+                    input=None,
+                    stdout=f_out,
+                    stderr=f_err,
+                    text=True,
+                )
+
+        finally:
+            os.chdir(init_dir)
+
+    def optimize(self, molecule: stk.Molecule) -> stk.Molecule:
+        """Optimize a molecule with ORCA."""
+        output_dir = self._output_dir.resolve()
+
+        if output_dir.exists():
+            shutil.rmtree(output_dir)
+
+        output_dir.mkdir(parents=True)
+        init_dir = pathlib.Path.cwd()
+        os.chdir(output_dir)
+
+        try:
+            # Save molecule to file.
+            molecule.write("input.mol")
+
+            # Write the .inp.
+            inp_file = pathlib.Path(f"{self._prefix}.inp")
+            with inp_file.open("w") as f:
+                f.write(self._input_file_string)
+
+            # Write the slurm script.
+            submit_script = pathlib.Path(f"{self._prefix}.bash")
+            with submit_script.open("w") as f:
+                f.write(self.write_slurm_script())
+
+            # Run.
+            output_file = pathlib.Path(f"{self._prefix}.out")
+            err_file = pathlib.Path(f"{self._prefix}.err")
+            cmd = [self._orca_path, inp_file]
+            with output_file.open("w") as f_out, err_file.open("w") as f_err:
+                _ = sp.run(  # noqa: S603
+                    cmd,
+                    check=False,
+                    input=None,
+                    stdout=f_out,
+                    stderr=f_err,
+                    text=True,
+                )
+
+        finally:
+            os.chdir(init_dir)
+
+        return self.update_structure(molecule)
+
+    def is_complete(self) -> bool:
+        """Check is ORCA calculation is complete."""
+        output_dir = self._output_dir.resolve()
+
+        out_files = list(output_dir.glob("*.out"))
+        output_file = out_files[0] if out_files else None
+        if output_file is None:
+            return False
+
+        with output_file.open("r") as f:
+            content = f.read()
+
+        return "****ORCA TERMINATED NORMALLY****" in content
+
+    def update_structure(self, molecule: stk.Molecule) -> stk.Molecule:
+        """Optimize a molecule with ORCA."""
+        output_dir = self._output_dir.resolve()
+
+        opt_xyz_file = output_dir / f"{self._prefix}.xyz"
+        if not opt_xyz_file.exists():
+            raise RuntimeError
+
+        return molecule.with_structure_from_file(opt_xyz_file)
+
+    def read_orca_energy(self) -> float:
+        """Read final total energy from ORCA output."""
+        with (self._output_dir / f"{self._prefix}.out").open("r") as f:
+            energies = [
+                float(line.strip().split()[-1])
+                for line in f.readlines()
+                if "FINAL SINGLE POINT ENERGY" in line
+            ]
+
+        if len(energies) > 0:
+            return energies[-1]
+
+        return None
+
+    def clean_up(self) -> float:
+        """Remove output dir."""
+        shutil.rmtree(self._output_dir)
+
+
+def surff_optimise_cage(  # noqa: PLR0913, PLR0915
+    molecule: stk.Molecule,
+    name: str,
+    output_dir: pathlib.Path,
+    database_path: pathlib.Path,
+    charge: int,
+    num_unpaired_e: int,
+) -> cgx.molecular.Conformer:
+    """Optimise an atomistic model cage."""
+    fina_mol_file = output_dir / f"{name}_final.mol"
+
+    spin = num_unpaired_e / 2
+    multiplicity = int(2 * spin + 1)
+
+    database = cgx.utilities.AtomliteDatabase(database_path)
+    # Do not rerun if database entry exists.
+    if database.has_molecule(key=name):
+        final_molecule = database.get_molecule(key=name)
+        final_molecule.write(fina_mol_file)
+        return cgx.molecular.Conformer(
+            molecule=final_molecule,
+            energy_decomposition=database.get_property(  # type:ignore[arg-type]
+                key=name,
+                property_key="energy_decomposition",
+                property_type=dict,
+            ),
+        )
+
+    # Do not rerun if final mol exists.
+    if fina_mol_file.exists():
+        ensemble = cgx.molecular.Ensemble(
+            base_molecule=molecule,
+            base_mol_path=output_dir / f"{name}_base.mol",
+            conformer_xyz=output_dir / f"{name}_ensemble.xyz",
+            data_json=output_dir / f"{name}_ensemble.json",
+            overwrite=False,
+        )
+        conformer = ensemble.get_lowest_e_conformer()
+        database.add_molecule(molecule=conformer.molecule, key=name)
+        database.add_properties(
+            key=name,
+            property_dict={
+                "energy_decomposition": conformer.energy_decomposition,  # type:ignore[dict-item]
+                "source": conformer.source,
+                "optimised": True,
+            },
+        )
+        return ensemble.get_lowest_e_conformer()
+
+    ensemble = cgx.molecular.Ensemble(
+        base_molecule=molecule,
+        base_mol_path=output_dir / f"{name}_base.mol",
+        conformer_xyz=output_dir / f"{name}_ensemble.xyz",
+        data_json=output_dir / f"{name}_ensemble.json",
+        overwrite=True,
+    )
+    orca_path = pathlib.Path(
+        "/home/tarziaa/software/orca_7_0_0_linux_x86-64_shared_openmpi418/orca"
+    )
+    ntasks = 4
+
+    s = time.time()
+    prefix = "surff1"
+    save_dir = output_dir / f"{name}_{prefix}"
+    save_file = output_dir / f"{name}_{prefix}.mol"
+    string = (
+        "! SURFF L-Opt\n\n"
+        "%pal\n"
+        f"  nprocs {ntasks}\n"
+        "end\n"
+        "%maxcore 1400\n\n"
+        f"* MolFile {charge} {multiplicity} input.mol\n"
+    )
+    calculator = OrcaCalculation(
+        output_dir=save_dir,
+        orca_path=orca_path,
+        input_file_string=string,
+        prefix=prefix,
+        ntasks=ntasks,
+    )
+    if not save_file.exists():
+        logger.info("running orca calculation in: %s", save_dir)
+        molecule = calculator.optimize(molecule)
+        calculator.clean_up()
+        molecule.write(save_file)
+    else:
+        molecule = molecule.with_structure_from_file(save_file)
+
+    # conformer = cgx.molecular.Conformer(
+    #     molecule=structure,
+    #     conformer_id=0,
+    #     energy_decomposition={"total energy": (energy, "Ha")},
+    # )
+    # ensemble.add_conformer(conformer=conformer, source=prefix)
+    logger.info("%a: %s", prefix, round(time.time() - s, 2))
+
+    # Run again, incase the first structure is too far, messing with the
+    # topology.
+    s = time.time()
+    prefix = "surff2"
+    save_dir = output_dir / f"{name}_{prefix}"
+    save_file = output_dir / f"{name}_{prefix}.mol"
+    string = (
+        "! SURFF L-Opt\n\n"
+        "%pal\n"
+        f"  nprocs {ntasks}\n"
+        "end\n"
+        "%maxcore 1400\n\n"
+        f"* MolFile {charge} {multiplicity} input.mol\n"
+    )
+    calculator = OrcaCalculation(
+        output_dir=save_dir,
+        orca_path=orca_path,
+        input_file_string=string,
+        prefix=prefix,
+        ntasks=ntasks,
+    )
+    if not save_file.exists():
+        logger.info("running orca calculation in: %s", save_dir)
+        molecule = calculator.optimize(molecule)
+        calculator.clean_up()
+        molecule.write(save_file)
+    else:
+        molecule = molecule.with_structure_from_file(save_file)
+
+    # conformer = cgx.molecular.Conformer(
+    #     molecule=structure,
+    #     conformer_id=1,
+    #     energy_decomposition={"total energy": (energy, "Ha")},
+    # )
+    # ensemble.add_conformer(conformer=conformer, source=prefix)
+    logger.info("%a: %s", prefix, round(time.time() - s, 2))
+
+    # Add solvent.
+    s = time.time()
+    prefix = "surff3"
+    save_dir = output_dir / f"{name}_{prefix}"
+    save_file = output_dir / f"{name}_{prefix}.mol"
+    string = (
+        "! SURFF L-Opt ALPB(DMSO)\n\n"
+        "%pal\n"
+        f"  nprocs {ntasks}\n"
+        "end\n"
+        "%maxcore 1400\n\n"
+        f"* MolFile {charge} {multiplicity} input.mol\n"
+    )
+    calculator = OrcaCalculation(
+        output_dir=save_dir,
+        orca_path=orca_path,
+        input_file_string=string,
+        prefix=prefix,
+        ntasks=ntasks,
+    )
+    if not save_file.exists():
+        logger.info("running orca calculation in: %s", save_dir)
+        molecule = calculator.optimize(molecule)
+        calculator.clean_up()
+        molecule.write(save_file)
+    else:
+        molecule = molecule.with_structure_from_file(save_file)
+
+    #     conformer = cgx.molecular.Conformer(
+    #         molecule=structure,
+    #         conformer_id=0,
+    #         energy_decomposition={"total energy": (energy, "Ha")},
+    #     )
+    #
+    #     ensemble.add_conformer(conformer=conformer, source=prefix)
+    logger.info("%a: %s", prefix, round(time.time() - s, 2))
+
+    # Run SPE with GFN2-xTB, considering that SURFF happily has 90 deg
+    # angles in Pd(II), which can favour non-square planar structures.
+    s = time.time()
+    prefix = "xtb1"
+    save_dir = output_dir / f"{name}_{prefix}"
+    save_file = output_dir / f"{name}_{prefix}.ey"
+    string = (
+        "! XTB2 SP ALPB(DMSO)\n\n"
+        "%pal\n"
+        f"  nprocs {ntasks}\n"
+        "end\n"
+        "%maxcore 1400\n\n"
+        f"* MolFile {charge} {multiplicity} input.mol\n"
+    )
+    calculator = OrcaCalculation(
+        output_dir=save_dir,
+        orca_path=orca_path,
+        input_file_string=string,
+        prefix=prefix,
+        ntasks=ntasks,
+    )
+    if not save_file.exists():
+        logger.info("running orca calculation in: %s", save_dir)
+        calculator.run_spe(molecule)
+        energy = calculator.read_orca_energy()
+        calculator.clean_up()
+        with save_file.open("w") as f:
+            f.write(f"{energy}\n")
+
+    else:
+        with save_file.open("r") as f:
+            energy = float(f.readline().strip())
+
+    conformer = cgx.molecular.Conformer(
+        molecule=molecule,
+        conformer_id=0,
+        energy_decomposition={"total energy": (energy, "Ha")},
+    )
+
+    ensemble.add_conformer(conformer=conformer, source=prefix)
+    logger.info("%a: %s", prefix, round(time.time() - s, 2))
+
+    ensemble.write_conformers_to_file()
+
+    min_energy_conformer = ensemble.get_lowest_e_conformer()
+    min_energy_conformerid = min_energy_conformer.conformer_id
+    min_energy: float = min_energy_conformer.energy_decomposition[
+        "total energy"
+    ][0]
+    logger.info(
+        "%s from %s with energy: %s Ha",
+        min_energy_conformerid,
+        min_energy_conformer.source,
+        round(min_energy, 2),
+    )
+
+    # Add to atomlite database.
+    database.add_molecule(molecule=min_energy_conformer.molecule, key=name)
+    database.add_properties(
+        key=name,
+        property_dict={
+            "energy_decomposition": min_energy_conformer.energy_decomposition,  # type:ignore[dict-item]
+            "source": min_energy_conformer.source,
+            "optimised": True,
+        },
+    )
+    min_energy_conformer.molecule.write(fina_mol_file)
+    return min_energy_conformer
+
+
 def custom_optimise_cage(  # noqa: C901, PLR0913, PLR0915
     molecule: stk.Molecule,
     name: str,
